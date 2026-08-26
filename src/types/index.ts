@@ -72,24 +72,18 @@ export interface GeneratedDataset {
   transactions: Transaction[];
 }
 
-export interface AgentBaseline {
-  agentId: string;
-  transactionCount: number;
-  amountMean: number;
-  amountStd: number;
-  seenCategories: Set<MerchantCategory>;
-  /** 
-   * Maps a merchantId to the frequency of specific transaction amounts. 
-   * Used to baseline the structuring/same-merchant-amount behavior.
-   */
-  merchantAmountHistory: Map<string, number[]>;
-}
-
 export interface FeatureVector {
-  amountZScore: number;
+  amount: number;
   isNewCategory: number; // 0 or 1
   hourSin: number;
   hourCos: number;
   rollingFrequency24h: number;
   sameMerchantAmountCount24h: number;
+}
+
+export interface AgentBaseline {
+  agentId: string;
+  transactionCount: number;
+  featureMeans: FeatureVector;
+  featureStds: FeatureVector;
 }

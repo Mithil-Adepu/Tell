@@ -1,4 +1,5 @@
-import type { Transaction, AgentBaseline } from "../types/index.js";
+import type { Transaction, AgentBaseline, FeatureVector } from "../types/index.js";
+import { extractFeatures } from "./extractor.js";
 
 /**
  * Builds a behavioral baseline from an agent's historical transactions.
@@ -9,35 +10,64 @@ export function buildBaseline(agentId: string, history: Transaction[]): AgentBas
     return null;
   }
 
-  let totalAmount = 0;
-  const seenCategories = new Set<Transaction["merchantCategory"]>();
-  const merchantAmountHistory = new Map<string, number[]>();
+  const featuresList: FeatureVector[] = [];
 
-  for (const tx of history) {
-    totalAmount += tx.amount;
-    seenCategories.add(tx.merchantCategory);
-
-    const amounts = merchantAmountHistory.get(tx.merchantId) ?? [];
-    amounts.push(tx.amount);
-    merchantAmountHistory.set(tx.merchantId, amounts);
+  // Extract features for every transaction in the history, 
+  // using all preceding transactions as context.
+  for (let i = 0; i < history.length; i++) {
+    const tx = history[i];
+    const historyUntilNow = history.slice(0, i);
+    const fv = extractFeatures(tx, historyUntilNow);
+    featuresList.push(fv);
   }
 
-  const amountMean = totalAmount / history.length;
+  // Initialize accumulators
+  const sum: Record<keyof FeatureVector, number> = {
+    amount: 0,
+    isNewCategory: 0,
+    hourSin: 0,
+    hourCos: 0,
+    rollingFrequency24h: 0,
+    sameMerchantAmountCount24h: 0,
+  };
 
-  let varianceSum = 0;
-  for (const tx of history) {
-    varianceSum += Math.pow(tx.amount - amountMean, 2);
+  for (const fv of featuresList) {
+    for (const key of Object.keys(sum) as Array<keyof FeatureVector>) {
+      sum[key] += fv[key];
+    }
   }
-  // Add a tiny epsilon (0.0001) to prevent a standard deviation of EXACTLY 0.
-  // E.g. for metered-billing-bot-1 which always pays exactly 500.
-  const amountStd = Math.sqrt(varianceSum / history.length) + 0.0001;
+
+  const featureMeans: any = {};
+  for (const key of Object.keys(sum) as Array<keyof FeatureVector>) {
+    featureMeans[key] = sum[key] / history.length;
+  }
+
+  const varianceSum: Record<keyof FeatureVector, number> = {
+    amount: 0,
+    isNewCategory: 0,
+    hourSin: 0,
+    hourCos: 0,
+    rollingFrequency24h: 0,
+    sameMerchantAmountCount24h: 0,
+  };
+
+  for (const fv of featuresList) {
+    for (const key of Object.keys(varianceSum) as Array<keyof FeatureVector>) {
+      varianceSum[key] += Math.pow(fv[key] - featureMeans[key], 2);
+    }
+  }
+
+  const featureStds: any = {};
+  for (const key of Object.keys(varianceSum) as Array<keyof FeatureVector>) {
+    // Add a tiny epsilon (0.0001) to prevent a standard deviation of EXACTLY 0.
+    // e.g. for metered-billing-bot-1 which always has identical amount and frequency.
+    featureStds[key] = Math.sqrt(varianceSum[key] / history.length) + 0.0001;
+  }
 
   return {
     agentId,
     transactionCount: history.length,
-    amountMean,
-    amountStd,
-    seenCategories,
-    merchantAmountHistory,
+    featureMeans: featureMeans as FeatureVector,
+    featureStds: featureStds as FeatureVector,
   };
 }
