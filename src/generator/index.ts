@@ -8,6 +8,7 @@ import {
   injectConfusedDeputy,
   injectDormantThenDefect,
   injectLegitimateRareHighSpend,
+  injectStructuring,
 } from "./anomalies.js";
 import { makeRng } from "../utils/random.js";
 import type { AgentPersona, AnomalyType, Transaction } from "../types/index.js";
@@ -24,6 +25,7 @@ const SCENARIO_BY_AGENT: Record<string, (h: Transaction[], p: AgentPersona, rng:
   "shopping-bot-1": injectVelocityBurst,
   "food-delivery-bot-1": injectSlowDrift,
   "utility-bot-1": injectDormantThenDefect,
+  "travel-booking-bot-1": injectStructuring,
 };
 
 function main() {
@@ -38,8 +40,10 @@ function main() {
       history = scenarioInjector(history, persona, rng);
     }
 
-    // Every persona also gets the false-positive control case.
-    history = injectLegitimateRareHighSpend(history, persona, rng);
+    // Every persona (except metered-billing-bot) gets the rare high-spend control case.
+    if (persona.agentId !== "metered-billing-bot-1") {
+      history = injectLegitimateRareHighSpend(history, persona, rng);
+    }
 
     allTransactions = allTransactions.concat(history);
   }

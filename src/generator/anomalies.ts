@@ -10,6 +10,8 @@ const ALL_CATEGORIES: MerchantCategory[] = [
   "clothing",
   "utilities",
   "entertainment",
+  "travel",
+  "cloud_compute",
 ];
 
 /** A category this persona has never used before — the "new merchant category" signal. */
@@ -245,4 +247,44 @@ export function injectLegitimateRareHighSpend(
 
 function mergeSorted(history: Transaction[], injected: Transaction[]): Transaction[] {
   return [...history, ...injected].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
+/**
+ * STRUCTURING / SMURFING — many small transactions to the same merchant at
+ * (near) the same amount, each individually within the baseline/cap,
+ * timed closely together to avoid tripping a per-transaction limit.
+ */
+export function injectStructuring(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+  const category = persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
+  const merchantId = pickMerchant(rng, category);
+  
+  const count = uniformInt(rng, 8, 12);
+  const fraction = 0.85; // late in the history
+  const hour = uniformInt(rng, persona.activeHourStart, persona.activeHourEnd);
+  const baseTs = timestampAtFraction(history, fraction, hour, 0);
+  
+  const injected: Transaction[] = [];
+  // Small variations in amount to simulate slightly differing charges or just exact same amount.
+  const targetAmount = persona.amountMean * uniform(rng, 0.4, 0.6); 
+  
+  for (let i = 0; i < count; i++) {
+    // 5 to 15 minutes apart
+    const ts = new Date(baseTs.getTime() + i * uniformInt(rng, 5, 15) * 60 * 1000);
+    // Add tiny variance to the amount, or keep it perfectly identical sometimes
+    const amount = targetAmount + (rng() > 0.5 ? uniformInt(rng, -10, 10) : 0);
+    
+    injected.push(
+      makeTx(
+        persona.agentId,
+        ts,
+        amount,
+        category,
+        merchantId,
+        true,
+        "structuring",
+        `Structuring/smurfing step ${i + 1}/${count}: repeating small transactions to the same merchant to evade caps.`
+      )
+    );
+  }
+  return mergeSorted(history, injected);
 }

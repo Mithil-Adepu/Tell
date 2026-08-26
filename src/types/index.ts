@@ -7,7 +7,9 @@ export type MerchantCategory =
   | "electronics"
   | "clothing"
   | "utilities"
-  | "entertainment";
+  | "entertainment"
+  | "travel"
+  | "cloud_compute";
 
 /**
  * The six labeled scenarios from the blueprint's anomaly taxonomy.
@@ -21,6 +23,7 @@ export type AnomalyType =
   | "slow_drift"
   | "confused_deputy"
   | "dormant_then_defect"
+  | "structuring"
   | "legitimate_rare_high_spend";
 
 /**
@@ -67,4 +70,26 @@ export interface GeneratedDataset {
   seed: number;
   personas: AgentPersona[];
   transactions: Transaction[];
+}
+
+export interface AgentBaseline {
+  agentId: string;
+  transactionCount: number;
+  amountMean: number;
+  amountStd: number;
+  seenCategories: Set<MerchantCategory>;
+  /** 
+   * Maps a merchantId to the frequency of specific transaction amounts. 
+   * Used to baseline the structuring/same-merchant-amount behavior.
+   */
+  merchantAmountHistory: Map<string, number[]>;
+}
+
+export interface FeatureVector {
+  amountZScore: number;
+  isNewCategory: number; // 0 or 1
+  hourSin: number;
+  hourCos: number;
+  rollingFrequency24h: number;
+  sameMerchantAmountCount24h: number;
 }

@@ -20,7 +20,7 @@ See `project-blueprint.md` for the full architecture, design rationale, and hone
 
 ## What's built so far: the data generator
 
-Five personas, each with a genuinely different "normal" shape (frequency, amount range, categories, active hours):
+Seven personas, each with a genuinely different "normal" shape (frequency, amount range, categories, active hours):
 
 | Agent | Behavior | Spend cap |
 |---|---|---|
@@ -29,6 +29,8 @@ Five personas, each with a genuinely different "normal" shape (frequency, amount
 | `shopping-bot-1` | General shopping, wide amount spread | ₹5,000 |
 | `food-delivery-bot-1` | Near-daily lunch/dinner orders | ₹1,000 |
 | `utility-bot-1` | A handful of bill payments a month | ₹4,000 |
+| `travel-booking-bot-1` | Occasional varied travel bookings | ₹20,000 |
+| `metered-billing-bot-1` | Frequent identical hourly/daily payments | ₹10,000 |
 
 Each agent gets 120 days of normal history, **one assigned anomaly scenario** (so the demo maps cleanly — "watch grocery-bot get hijacked via sudden takeover"), and **one legitimate rare high-spend control case** (for honest false-positive testing).
 
@@ -39,6 +41,8 @@ Each agent gets 120 days of normal history, **one assigned anomaly scenario** (s
 | `shopping-bot-1` | Velocity burst | Industry-flagged human-tuned-tool blind spot |
 | `food-delivery-bot-1` | Slow drift | ElizaOS memory-poisoning research |
 | `utility-bot-1` | Dormant-then-defect | Supply-chain compromise pattern |
+| `travel-booking-bot-1` | Structuring / smurfing | Traditional banking fraud pattern |
+| `metered-billing-bot-1` | Frequent same-merchant/same-amount | Control case for baseline evaluation |
 
 Each scenario deliberately stresses a different combination of signals (amount, category, frequency, time-of-day), so the eventual evaluation can honestly report which attack shapes get caught and which don't — rather than one blended accuracy number.
 
