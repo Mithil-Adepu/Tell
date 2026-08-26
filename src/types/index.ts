@@ -1,0 +1,70 @@
+// Core types shared across the generator, detector, and interception layer.
+
+export type MerchantCategory =
+  | "groceries"
+  | "food_delivery"
+  | "subscription"
+  | "electronics"
+  | "clothing"
+  | "utilities"
+  | "entertainment";
+
+/**
+ * The six labeled scenarios from the blueprint's anomaly taxonomy.
+ * `null` on a Transaction means "this is normal history, not a test case at all."
+ * `legitimate_rare_high_spend` is the control case: isAnomaly is FALSE even though
+ * it's labeled, because it exists specifically to test false positives.
+ */
+export type AnomalyType =
+  | "sudden_takeover"
+  | "velocity_burst"
+  | "slow_drift"
+  | "confused_deputy"
+  | "dormant_then_defect"
+  | "legitimate_rare_high_spend";
+
+/**
+ * A persona defines what "normal" looks like for one synthetic agent.
+ * These parameters are what the generator samples from — they are NOT
+ * visible to the detector at runtime, only used to produce realistic data.
+ */
+export interface AgentPersona {
+  agentId: string;
+  description: string;
+  /** INR. Mean and std of a typical transaction amount for this agent. */
+  amountMean: number;
+  amountStd: number;
+  /** Categories this agent normally uses, with matching probabilities (must sum to 1). */
+  categories: MerchantCategory[];
+  categoryWeights: number[];
+  /** Roughly how many transactions this agent makes per day, on average. */
+  transactionsPerDay: number;
+  /** The agent is only "normally" active within this hour range (24h clock). */
+  activeHourStart: number;
+  activeHourEnd: number;
+  /** Deterministic hard cap — the rule-engine check, independent of behavioral scoring. */
+  spendCap: number;
+}
+
+export interface Transaction {
+  transactionId: string;
+  agentId: string;
+  /** ISO timestamp */
+  timestamp: string;
+  amount: number;
+  merchantCategory: MerchantCategory;
+  merchantId: string;
+
+  // --- Ground-truth labels, used ONLY by the evaluation harness, never by the detector ---
+  isAnomaly: boolean;
+  anomalyType: AnomalyType | null;
+  /** Free-text note on why this row was constructed this way — useful for debugging + the pitch. */
+  scenarioNote: string | null;
+}
+
+export interface GeneratedDataset {
+  generatedAt: string;
+  seed: number;
+  personas: AgentPersona[];
+  transactions: Transaction[];
+}
