@@ -87,3 +87,14 @@ export interface AgentBaseline {
   featureMeans: FeatureVector;
   featureStds: FeatureVector;
 }
+
+export interface DriftResult {
+  agentId: string;
+  isDrifting: boolean;
+  /** The feature with the largest shift between reference and recent windows */
+  maxDriftFeature: keyof FeatureVector | null;
+  /** How many reference-window standard deviations the recent mean has moved */
+  maxDriftScore: number;
+  /** Per-feature drift scores */
+  featureDriftScores: Partial<Record<keyof FeatureVector, number>>;
+}

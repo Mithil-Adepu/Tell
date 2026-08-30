@@ -29,3 +29,23 @@ This log tracks important architectural and ML decisions and the rationale behin
 ## 7. Slow Drift Requires a Second-Order Monitor, Not a Static Baseline
 **Decision:** The static baseline detector intentionally does NOT catch `slow_drift`. Step 4 (Baseline-drift monitor) is responsible for this.
 **Why:** A static baseline is built once. By definition, a slow drift shifts *what normal looks like* over time. No single drifted transaction is extreme enough to cross the threshold alone — the signal is in the trend of the baseline, not any individual transaction. Trying to make the static detector catch slow drift would require lowering thresholds to the point of flooding with false positives.
+
+## 8. Drift Monitor Uses Stable Features Only
+**Decision:** The drift monitor (`src/monitor/driftMonitor.ts`) scores only `amount`, `isNewCategory`, `hourSin`, `hourCos` — excluding `rollingFrequency24h` and `sameMerchantAmountCount24h`.
+**Why:** Rolling/count features are by nature *bursty*. A velocity burst or structuring attack in the recent window would make those feature means spike, producing a false drift positive. Slow drift is a gradual trend in stable behavioral characteristics (what the agent buys, how much, at what time of day) — not in frequency. These two feature types measure different things, and separating them prevents cross-contamination.
+
+## 9. injectSlowDrift Mutates Existing Transactions (Not Injects New Ones)
+**Decision:** The `injectSlowDrift` generator function now replaces/mutates existing transactions in the drift zone (last 30% of history) rather than adding extra transactions on top.
+**Why:** The original approach added 20 extra drifted transactions alongside ~50 continuing normal transactions. The 30% dilution made the recent window mean shift by only 0.78 sigma — below the detection threshold. Real slow poisoning changes the agent's behavior entirely, not just augments it. Mutation produces a drift score of 2.42 sigma, cleanly above the 1.8 threshold, with zero false positives on clean agents.
+
+## 10. Spend-Cap Check Runs BEFORE ML Checks
+**Decision:** In `server.ts`, the spend-cap rule fires before the behavioral detector or drift monitor.
+**Why:** The rule is O(1) and deterministic — it's a simple comparison that can never produce a false positive for its specific condition (amount > limit). There is no reason to spend CPU training an Isolation Forest and running drift-window comparisons on a transaction that is already definitively blocked by a hard limit. Fail fast on the cheapest, most certain check first.
+
+## 11. Interception Layer Trains a Fresh Detector Per Request (Not a Pre-built Model)
+**Decision:** `server.ts` calls `new AgentDetector(agentId, history)` on every request, which re-trains the Isolation Forest on the agent's in-memory history each time.
+**Why:** This is correct for a demo/prototype, and acceptable because: (a) the IF training is fast for hundreds of transactions, (b) it means the detector always reflects the latest history, including transactions approved in earlier requests in the same session. In production you would pre-train per agent on startup and retrain on a schedule — but the interface is identical. This is a deliberate tradeoff documented so it's easy to change.
+
+## 12. Drift Monitor Checks History INCLUDING the Current Transaction
+**Decision:** In `server.ts`, `checkDrift` is called with `[...history, currentTx]` — the current request transaction is appended before the drift check.
+**Why:** This ensures that if the current transaction is itself part of a pattern that causes drift, we catch it. If we checked the drift on the old history and then added the current transaction after, we'd have an off-by-one — exactly one transaction of poisoning would always slip through undetected. Appending first closes that gap.

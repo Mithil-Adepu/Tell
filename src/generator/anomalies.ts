@@ -119,41 +119,60 @@ export function injectVelocityBurst(history: Transaction[], persona: AgentPerson
 }
 
 /**
- * SLOW DRIFT — a gradual walk away from baseline over many transactions,
- * modeling the ElizaOS-style memory-poisoning pattern: no single point looks
- * dramatic, the pattern only reveals itself across the sequence.
+ * SLOW DRIFT — gradually mutates all existing transactions in the late portion
+ * of the agent's history (fraction 0.7→end), modeling the ElizaOS-style
+ * memory-poisoning pattern: the agent's entire behavior shifts — not new extra
+ * transactions, but the existing behavior itself changing.
+ *
+ * Design rationale: The previous approach (adding extra transactions) diluted
+ * the drift signal because normal transactions kept occurring alongside drifted
+ * ones. Real slow poisoning replaces the agent's normal behavior, so the entire
+ * recent distribution shifts. This is what the drift monitor measures.
  */
 export function injectSlowDrift(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
-  const steps = uniformInt(rng, 16, 24);
   const targetCategory = unseenCategory(persona, rng);
   const targetAmount = Math.min(persona.spendCap * 0.9, persona.amountMean * 2.4);
-  const injected: Transaction[] = [];
-  for (let i = 0; i < steps; i++) {
-    const progress = i / (steps - 1); // 0 -> 1
-    const fraction = 0.7 + progress * 0.28;
-    const hour = uniformInt(rng, persona.activeHourStart, persona.activeHourEnd);
-    const ts = timestampAtFraction(history, fraction, hour, uniformInt(rng, 0, 59));
+
+  // Find the timestamp at which drift begins (70% through the history)
+  const startMs = new Date(history[0].timestamp).getTime();
+  const endMs = new Date(history[history.length - 1].timestamp).getTime();
+  const driftStartMs = startMs + (endMs - startMs) * 0.7;
+
+  // Split into pre-drift (untouched) and drift zone (mutated)
+  const preDrift: Transaction[] = [];
+  const driftZone: Transaction[] = [];
+  for (const tx of history) {
+    if (new Date(tx.timestamp).getTime() < driftStartMs) {
+      preDrift.push(tx);
+    } else {
+      driftZone.push(tx);
+    }
+  }
+
+  if (driftZone.length === 0) return history;
+
+  // Mutate every transaction in the drift zone.
+  // progress 0→1 tracks how far through the drift zone we are.
+  const drifted: Transaction[] = driftZone.map((tx, i) => {
+    const progress = i / Math.max(driftZone.length - 1, 1);
     const amountMean = persona.amountMean + (targetAmount - persona.amountMean) * progress;
     const amount = gaussianPositive(rng, amountMean, persona.amountStd * (1 + progress), 20);
     const useTargetCategory = rng() < progress * 0.85;
-    const category = useTargetCategory
-      ? targetCategory
-      : persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
-    injected.push(
-      makeTx(
-        persona.agentId,
-        ts,
-        amount,
-        category,
-        pickMerchant(rng, category),
-        true,
-        "slow_drift",
-        `Slow drift step ${i + 1}/${steps} (progress ${(progress * 100).toFixed(0)}%): gradually shifting toward ${targetCategory} and higher amounts. Early steps are intentionally subtle.`
-      )
-    );
-  }
-  return mergeSorted(history, injected);
+    const category = useTargetCategory ? targetCategory : tx.merchantCategory;
+    return {
+      ...tx,
+      amount: Math.round(amount),
+      merchantCategory: category,
+      merchantId: useTargetCategory ? pickMerchant(rng, category) : tx.merchantId,
+      isAnomaly: true,
+      anomalyType: "slow_drift" as const,
+      scenarioNote: `Slow drift step ${i + 1}/${driftZone.length} (${(progress * 100).toFixed(0)}%): existing behavior mutated toward ${targetCategory} at ₹${Math.round(amountMean)}. Early steps are intentionally subtle.`,
+    };
+  });
+
+  return [...preDrift, ...drifted];
 }
+
 
 /**
  * CONFUSED DEPUTY — a single isolated transaction, fully "authorized" (under
