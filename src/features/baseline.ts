@@ -39,7 +39,7 @@ export function buildBaseline(agentId: string, history: Transaction[]): AgentBas
 
   const featureMeans: any = {};
   for (const key of Object.keys(sum) as Array<keyof FeatureVector>) {
-    featureMeans[key] = sum[key] / history.length;
+    featureMeans[key] = sum[key] / featuresList.length;
   }
 
   const varianceSum: Record<keyof FeatureVector, number> = {

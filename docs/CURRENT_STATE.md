@@ -54,3 +54,11 @@
 ## Project Status: COMPLETED 🚀
 The Agent Trust Layer prototype is fully operational and ready for the investor pitch. 
 All goals from the PROJECT_BLUEPRINT have been met. The system successfully intercepts anomalous agent behavior in real-time, backed by rigorous offline metrics and an immutable audit trail.
+
+### Post-Completion Code Audit & Fixes
+Following the completion of the project, a line-by-line code audit was conducted and the following fixes were applied:
+- **Reproducibility Fix:** Modified `IsolationForest` to accept an injected seeded RNG instead of relying on `Math.random()`, ensuring perfectly deterministic detection scores for testing.
+- **Bug Fixes:** Corrected the mean calculation denominator in `baseline.ts` and fixed a type contract violation in `server.ts` (`anomalyType` is now strictly `null` instead of `"normal"`). Added strict input validation for amounts and categories on the interception server.
+- **Dataset Consistency:** Added missing `cloud_compute` merchants in the generator dataset so that `metered-billing-bot-1` transactions accurately map to specific merchant IDs instead of falling back to the `unknown` bucket.
+- **Improved Demo:** Replaced placeholder merchant strings in `hijack.ts` with real merchants from the training dataset. This properly triggers the `sameMerchantAmountCount24h` feature during the 'structuring' attack scenario.
+- **New Endpoints & Scripts:** Added a live dashboard endpoint `GET /agents` and an agent-specific audit endpoint `GET /audit/agent/:agentId`. Added convenient NPM scripts (`server`, `demo`, `eval`).

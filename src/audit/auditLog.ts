@@ -120,4 +120,21 @@ export function getRecentAuditLog(limit = 50): object[] {
   }));
 }
 
+/**
+ * Returns the N most recent audit entries for a specific agent.
+ * Used by the GET /audit/agent/:agentId endpoint.
+ */
+const agentAuditStmt = db.prepare(
+  `SELECT id, timestamp, agentId, tool, amount, decision, block_reason, reason, evidence
+   FROM audit_log WHERE agentId = ? ORDER BY id DESC LIMIT ?`
+);
+
+export function getAuditLogByAgent(agentId: string, limit = 20): object[] {
+  const rows = agentAuditStmt.all(agentId, limit) as any[];
+  return rows.map((r) => ({
+    ...r,
+    evidence: JSON.parse(r.evidence),
+  }));
+}
+
 export { db };

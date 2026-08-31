@@ -627,3 +627,62 @@ By focusing on a robust behavioral approach (Isolation Forest + Z-score + Drift 
 The CLI output from the demo script is punchy, clear, and perfectly readable, meaning we safely skipped the React dashboard (Step 9) to focus entirely on the core ML narrative for the pitch. 
 
 **Ready for the presentation.**
+
+---
+
+## Post-Completion Code Audit & Fixes
+
+### LEVEL 1 — BIG PICTURE
+**What did we build/fix?**
+A set of precision refinements to the core Agent Trust Layer, correcting latent bugs, enforcing deterministic behavior, and adding robust API endpoints for monitoring.
+
+**Where does this fit?**
+These changes span the entire pipeline: from data generation (`normalHistory.ts`), to feature extraction (`baseline.ts`), to detection (`isolationForest.ts`), and finally to the serving layer (`server.ts`).
+
+**Why do these fixes exist?**
+During a comprehensive line-by-line audit, we found subtle issues that didn't break the prototype functionally, but violated mathematical semantics (like the mean denominator), hindered reproducibility (unseeded RNGs), or created edge-case vulnerabilities (missing input validation). We fixed them to elevate the system from a "working prototype" to a "bulletproof demonstration."
+
+**What problem does it solve?**
+1. Evaluation scores could fluctuate slightly between runs due to `Math.random()` in the Isolation Forest.
+2. The server could crash or behave unpredictably if fed malformed JSON (e.g., missing amounts).
+3. The demo's structuring attack didn't trigger the `sameMerchantAmountCount24h` feature because the specific merchant IDs didn't match the trained baseline.
+
+**What happens before and after?**
+Before: The system worked, but had subtle inconsistencies.
+After: The system is deterministic, robust to bad inputs, and perfectly aligned end-to-end.
+
+---
+
+### LEVEL 2 — ENGINEERING
+
+**Why inject a seeded RNG into IsolationForest instead of leaving it random?**
+In machine learning systems, reproducibility is paramount. If a test fails, you need to know if the underlying code broke, or if you just got a "bad roll" of the random trees. By deriving a deterministic seed from the `agentId` (`hashAgentId`), the forest built for `grocery-bot-1` is identical every single time it boots, making tests 100% stable.
+
+**Why add the `/agents` endpoint?**
+The Express server holds the authoritative, live, in-memory state of the agents (their accumulated history and drift status). Querying the SQLite audit log tells us about *decisions*, but doesn't easily summarize the *current state* of all agents. The `/agents` endpoint exposes this internal state directly, which is perfect for a dashboard or health check.
+
+**Why coerce inputs with `Number()` and check for `NaN`?**
+In TypeScript, the compiler guarantees types at compile time, but at runtime, `req.body.amount` could be a string like `"100"` or even `undefined`. The JavaScript engine might surprisingly coerce these during math operations, leading to silent failures (like a spend-cap check always passing). Explicit validation creates a hard boundary.
+
+**What would production do differently?**
+- In production, input validation would be handled by a schema validation library like Zod or Joi, rather than manual `if` statements.
+- The RNG seed would be decoupled from the `agentId` and instead managed via a versioned model registry, allowing data scientists to roll out "Model V2" across all agents.
+
+---
+
+### LEVEL 3 — CODE
+
+**`hashAgentId(s: string): number`** (in `detector/index.ts`):
+A simple implementation of the DJB2 hash algorithm. It takes the string `agentId` (e.g., "grocery-bot-1") and deterministically converts it into a 32-bit unsigned integer. This integer is passed to `makeRng()` to seed the Isolation Forest.
+
+**`this.rng = rng || Math.random`** (in `detector/isolationForest.ts`):
+The IsolationForest constructor now accepts a random number generator function. If not provided, it gracefully falls back to `Math.random()`. During tree building (`buildTree`) and shuffling (`shuffleAndSample`), it calls `this.rng()` instead of `Math.random()`.
+
+**`featureMeans[key] = sum[key] / featuresList.length`** (in `features/baseline.ts`):
+Fixed BUG-04. Previously, it divided the feature sum by `history.length`. While `featuresList.length` and `history.length` are currently the same value, semantically the mean of the features should be divided by the number of feature vectors, not the raw transaction count.
+
+**`getAuditLogByAgent(agentId: string, limit = 20)`** (in `auditLog.ts`):
+A new exported function that queries the SQLite database for a specific agent. It uses a prepared statement `agentAuditStmt` compiled once at module load, making it highly efficient.
+
+**`merchant_bigbasket` & `merchant_zepto_grocery`** (in `demo/hijack.ts`):
+Replaced placeholder strings like `"merchant_g_1"` with real IDs from the training set. Now, when the demo executes the structuring attack with `merchant_bigbasket`, the `extractor.ts` correctly sees that this merchant was used recently, causing the `sameMerchantAmountCount24h` feature to spike as intended.

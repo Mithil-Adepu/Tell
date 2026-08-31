@@ -2,7 +2,21 @@ import { buildBaseline } from "../features/baseline.js";
 import { extractFeatures } from "../features/extractor.js";
 import { IsolationForest } from "./isolationForest.js";
 import { evaluateZScore } from "./zscore.js";
+import { makeRng } from "../utils/random.js";
 import type { Transaction, AgentBaseline, FeatureVector } from "../types/index.js";
+
+/**
+ * Deterministic hash of agentId string → 32-bit unsigned integer seed.
+ * Same agentId always produces the same seed, so the Isolation Forest
+ * trained on the same history will always produce the same trees.
+ */
+function hashAgentId(s: string): number {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) {
+    h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  }
+  return h >>> 0; // convert to unsigned 32-bit
+}
 
 export interface EvaluationResult {
   isAnomalous: boolean;
@@ -33,7 +47,7 @@ export class AgentDetector {
         trainingFeatures.push(extractFeatures(trainingHistory[i], trainingHistory.slice(0, i)));
       }
 
-      this.iforest = new IsolationForest(100, 256);
+      this.iforest = new IsolationForest(100, 256, makeRng(hashAgentId(agentId)));
       this.iforest.train(trainingFeatures);
     }
   }

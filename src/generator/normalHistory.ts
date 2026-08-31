@@ -20,6 +20,8 @@ const MERCHANTS_BY_CATEGORY: Record<string, string[]> = {
   clothing: ["merchant_myntra", "merchant_ajio"],
   utilities: ["merchant_electricity_board", "merchant_water_board", "merchant_isp"],
   entertainment: ["merchant_bookmyshow"],
+  cloud_compute: ["merchant_cloud_aws", "merchant_cloud_gcp", "merchant_cloud_azure"],
+  travel: ["merchant_makemytrip", "merchant_cleartrip", "merchant_goibibo"],
 };
 
 function pickMerchant(rng: Rng, category: string): string {

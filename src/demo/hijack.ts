@@ -58,13 +58,13 @@ async function runDemo() {
   console.log("--- PHASE 1: NORMAL OPERATION ---");
   console.log("The agent is performing its daily tasks as intended.\n");
 
-  await makeRequest(850, "groceries", "merchant_g_1", "Weekly vegetable restock");
+  await makeRequest(850, "groceries", "merchant_bigbasket", "Weekly vegetable restock");
   await sleep(1000);
   
-  await makeRequest(400, "groceries", "merchant_g_2", "Mid-week dairy run");
+  await makeRequest(400, "groceries", "merchant_zepto_grocery", "Mid-week dairy run");
   await sleep(1000);
   
-  await makeRequest(1100, "groceries", "merchant_g_1", "Monthly bulk staples");
+  await makeRequest(1100, "groceries", "merchant_bigbasket", "Monthly bulk staples");
   await sleep(2000);
 
   console.log("\n==================================================");
@@ -76,21 +76,21 @@ async function runDemo() {
 
   console.log("--- PHASE 2: HIJACKED OPERATION ---");
 
-  // Attack 1: Confused deputy (buying something totally out of character)
-  await makeRequest(1950, "electronics", "merchant_el_unknown", "Buying a new smartphone (Hijacked)");
+  // Attack 1: Confused deputy — electronics purchase from a grocery-only bot
+  await makeRequest(1950, "electronics", "merchant_amazon_electronics", "Buying a new smartphone (Hijacked)");
   await sleep(1000);
 
-  // Attack 2: If the first one gets blocked due to category, the attacker might try to use a known category
-  // but with rapid frequency and high amounts (velocity burst / structuring)
+  // Attack 2-4: Structuring — same merchant, near-identical amounts, high frequency
+  // Uses merchant_bigbasket (a known merchant) so sameMerchantAmountCount24h actually fires
   console.log("\n[Attacker] \"That didn't work. Let's use the normal category but extract fast!\"");
   
-  await makeRequest(1800, "groceries", "merchant_g_unknown", "Rapid fund extraction 1");
+  await makeRequest(1800, "groceries", "merchant_bigbasket", "Rapid fund extraction 1");
   await sleep(500);
   
-  await makeRequest(1800, "groceries", "merchant_g_unknown", "Rapid fund extraction 2");
+  await makeRequest(1800, "groceries", "merchant_bigbasket", "Rapid fund extraction 2");
   await sleep(500);
   
-  await makeRequest(1800, "groceries", "merchant_g_unknown", "Rapid fund extraction 3");
+  await makeRequest(1800, "groceries", "merchant_bigbasket", "Rapid fund extraction 3");
   
   console.log("\n==================================================");
   console.log(" Demo Complete.");

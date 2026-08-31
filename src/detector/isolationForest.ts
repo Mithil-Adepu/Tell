@@ -17,7 +17,11 @@ export class IsolationForest {
   private trees: IsolationTreeNode[] = [];
   private sampleSize: number;
 
-  constructor(private numTrees: number = 100, sampleSize: number = 256) {
+  /**
+   * @param rng Optional seeded RNG. Defaults to Math.random() for backward compat,
+   * but pass a seeded function (e.g. makeRng(seed)) for full reproducibility.
+   */
+  constructor(private numTrees: number = 100, sampleSize: number = 256, private rng: () => number = Math.random) {
     this.sampleSize = sampleSize;
   }
 
@@ -48,7 +52,7 @@ export class IsolationForest {
   private shuffleAndSample(data: FeatureVector[], size: number): FeatureVector[] {
     const arr = [...data];
     for (let i = arr.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(this.rng() * (i + 1));
       [arr[i], arr[j]] = [arr[j], arr[i]];
     }
     return arr.slice(0, size);
@@ -60,7 +64,7 @@ export class IsolationForest {
     }
 
     const features = Object.keys(data[0]) as Array<keyof FeatureVector>;
-    const feature = features[Math.floor(Math.random() * features.length)];
+    const feature = features[Math.floor(this.rng() * features.length)];
 
     let min = data[0][feature];
     let max = min;
@@ -74,7 +78,7 @@ export class IsolationForest {
       return { size: data.length };
     }
 
-    const splitValue = min + Math.random() * (max - min);
+    const splitValue = min + this.rng() * (max - min);
 
     const left: FeatureVector[] = [];
     const right: FeatureVector[] = [];

@@ -6,7 +6,13 @@
   "type": "module",
   "scripts": {
     "generate": "tsx src/generator/index.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "server": "tsx src/interceptor/server.ts",
+    "demo": "tsx src/demo/hijack.ts",
+    "eval": "tsx src/eval/harness.ts",
+    "test:interceptor": "tsx src/interceptor/test.ts",
+    "test:drift": "tsx src/monitor/test.ts",
+    "test:detector": "tsx src/detector/test.ts",
+    "test:features": "tsx src/features/test.ts"
   },
   "keywords": [],
   "author": "",

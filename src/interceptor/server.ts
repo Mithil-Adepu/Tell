@@ -3,8 +3,7 @@ import { readFileSync } from "node:fs";
 import { PERSONAS } from "../generator/personas.js";
 import { AgentDetector } from "../detector/index.js";
 import { checkDrift } from "../monitor/driftMonitor.js";
-import { logDecision, getRecentAuditLog } from "../audit/auditLog.js";
-import type { AuditEvidence } from "../audit/auditLog.js";
+import { logDecision, getRecentAuditLog, getAuditLogByAgent } from "../audit/auditLog.js";
 import type { GeneratedDataset, Transaction } from "../types/index.js";
 
 const app = express();
@@ -37,10 +36,25 @@ for (const [, list] of historyByAgent) {
 // Writes an audit entry BEFORE returning, regardless of outcome.
 // ---------------------------------------------------------------------------
 app.post("/tool_call", (req, res) => {
-  const { agentId, tool, amount, merchantCategory, merchantId } = req.body;
+  const { agentId, tool, merchantCategory } = req.body;
+  // Coerce amount to number — guards against string "100" or undefined from a malformed body
+  const amount: number = Number(req.body.amount);
+  // Default merchantId to "unknown" if omitted — structuring detection degrades gracefully
+  const merchantId: string = req.body.merchantId ?? "unknown";
 
   if (tool !== "initiate_payment") {
     return res.json({ allowed: true, reason: "Not a payment tool call." });
+  }
+
+  // ── Input Validation (payment calls only) ────────────────────────────────
+  if (!agentId || typeof agentId !== "string") {
+    return res.status(400).json({ allowed: false, reason: "Missing or invalid agentId." });
+  }
+  if (!merchantCategory || typeof merchantCategory !== "string") {
+    return res.status(400).json({ allowed: false, reason: "Missing or invalid merchantCategory." });
+  }
+  if (isNaN(amount) || amount < 0) {
+    return res.status(400).json({ allowed: false, reason: `Invalid amount: must be a non-negative number.` });
   }
 
   const persona = PERSONAS.find((p) => p.agentId === agentId);
@@ -67,12 +81,14 @@ app.post("/tool_call", (req, res) => {
     merchantCategory,
     merchantId,
     isAnomaly: false,
-    anomalyType: "normal",
+    anomalyType: null,       // BUG-01 fix: "normal" is not a valid AnomalyType
     scenarioNote: "Live evaluation",
   };
 
   // ── Check 2: Behavioral detector ────────────────────────────────────────
   const detector = new AgentDetector(agentId, history);
+  // `history` contains only transactions committed BEFORE this request.
+  // currentTx has not been appended yet, so there is no data leakage.
   const evaluation = detector.evaluate(currentTx, history);
 
   if (evaluation.isAnomalous) {
@@ -145,9 +161,41 @@ app.get("/audit", (req, res) => {
   return res.json({ count: entries.length, entries });
 });
 
+// ---------------------------------------------------------------------------
+// GET /audit/agent/:agentId — Returns recent entries for one specific agent.
+// ---------------------------------------------------------------------------
+app.get("/audit/agent/:agentId", (req, res) => {
+  const { agentId } = req.params;
+  const limit = Number(req.query.limit ?? 20);
+  const entries = getAuditLogByAgent(agentId, limit);
+  return res.json({ agentId, count: entries.length, entries });
+});
+
+// ---------------------------------------------------------------------------
+// GET /agents — Live summary of all known agents: spend cap, history size,
+// and current drift status. Useful for monitoring without querying SQLite.
+// ---------------------------------------------------------------------------
+app.get("/agents", (_req, res) => {
+  const summary = PERSONAS.map((p) => {
+    const agentHistory = historyByAgent.get(p.agentId) ?? [];
+    const drift = checkDrift(p.agentId, agentHistory);
+    return {
+      agentId: p.agentId,
+      spendCap: p.spendCap,
+      txCount: agentHistory.length,
+      isDrifting: drift.isDrifting,
+      maxDriftScore: Number(drift.maxDriftScore.toFixed(2)),
+      maxDriftFeature: drift.maxDriftFeature,
+    };
+  });
+  return res.json(summary);
+});
+
 const PORT = process.env.PORT ?? 3000;
 app.listen(PORT, () => {
   console.log(`Interception Layer running on http://localhost:${PORT}`);
-  console.log(`  POST /tool_call   — evaluate a payment tool call`);
-  console.log(`  GET  /audit       — view recent audit log entries`);
+  console.log(`  POST /tool_call              — evaluate a payment tool call`);
+  console.log(`  GET  /audit                  — recent audit log (all agents)`);
+  console.log(`  GET  /audit/agent/:agentId   — recent audit log (one agent)`);
+  console.log(`  GET  /agents                 — live status of all agents`);
 });
