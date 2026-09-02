@@ -58,7 +58,12 @@ export function generateNormalHistory(
       timestamp.setHours(hour, minute, 0, 0);
 
       const category = weightedChoice(rng, persona.categories, persona.categoryWeights);
-      const amount = Math.round(gaussianPositive(rng, persona.amountMean, persona.amountStd, 20));
+      // Use per-category amount config if defined (for multi-purpose agents),
+      // otherwise fall back to the global persona-level mean/std.
+      const catAmountCfg = persona.categoryAmounts?.[category];
+      const amtMean = catAmountCfg ? catAmountCfg.mean : persona.amountMean;
+      const amtStd  = catAmountCfg ? catAmountCfg.std  : persona.amountStd;
+      const amount = Math.round(gaussianPositive(rng, amtMean, amtStd, 20));
 
       transactions.push({
         transactionId: nextTxId(),

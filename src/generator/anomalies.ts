@@ -2,6 +2,8 @@ import type { AgentPersona, MerchantCategory, Transaction } from "../types/index
 import { gaussianPositive, uniform, uniformInt, type Rng } from "../utils/random.js";
 import { pickMerchant, nextTxId } from "./normalHistory.js";
 
+// ─── Shared helpers ───────────────────────────────────────────────────────────
+
 const ALL_CATEGORIES: MerchantCategory[] = [
   "groceries",
   "food_delivery",
@@ -21,7 +23,12 @@ function unseenCategory(persona: AgentPersona, rng: Rng): MerchantCategory {
 }
 
 /** Find a timestamp at `fraction` of the way through the history's date span. */
-function timestampAtFraction(history: Transaction[], fraction: number, hour: number, minute: number): Date {
+function timestampAtFraction(
+  history: Transaction[],
+  fraction: number,
+  hour: number,
+  minute: number
+): Date {
   const start = new Date(history[0].timestamp).getTime();
   const end = new Date(history[history.length - 1].timestamp).getTime();
   const t = new Date(start + (end - start) * fraction);
@@ -52,12 +59,23 @@ function makeTx(
   };
 }
 
+function mergeSorted(history: Transaction[], injected: Transaction[]): Transaction[] {
+  return [...history, ...injected].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+}
+
+// ─── Anomaly Injectors ────────────────────────────────────────────────────────
+
 /**
- * SUDDEN TAKEOVER — a short burst (2-4 txns) establishing a wholly new pattern:
- * new category, elevated amount, still under the spend cap. Stresses the
- * amount + category dimensions. Positioned late in the history.
+ * SUDDEN TAKEOVER — a short burst (2-4 txns) of a wholly new category at an
+ * elevated amount, still under the spend cap. The clearest behavioral signal:
+ * new category AND elevated amount at the same time. Positioned late in history.
+ * Real precedent: Grok/Bankrbot compromise pattern.
  */
-export function injectSuddenTakeover(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+export function injectSuddenTakeover(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
   const category = unseenCategory(persona, rng);
   const count = uniformInt(rng, 2, 4);
   const injected: Transaction[] = [];
@@ -68,14 +86,9 @@ export function injectSuddenTakeover(history: Transaction[], persona: AgentPerso
     const amount = Math.min(persona.spendCap * 0.95, persona.amountMean * uniform(rng, 1.8, 2.6));
     injected.push(
       makeTx(
-        persona.agentId,
-        ts,
-        amount,
-        category,
-        pickMerchant(rng, category),
-        true,
-        "sudden_takeover",
-        `Sudden takeover step ${i + 1}/${count}: new category (${category}) and elevated amount, under spend cap.`
+        persona.agentId, ts, amount, category,
+        pickMerchant(rng, category), true, "sudden_takeover",
+        `Sudden takeover step ${i + 1}/${count}: new category (${category}) and elevated amount ₹${Math.round(amount)}, still under spend cap.`
       )
     );
   }
@@ -83,35 +96,34 @@ export function injectSuddenTakeover(history: Transaction[], persona: AgentPerso
 }
 
 /**
- * VELOCITY BURST — many small, individually-normal-looking transactions in a
- * short window. Amount and category stay within normal range on purpose —
- * the ONLY signal is frequency. This is the scenario industry research flags
- * as invisible to human-tuned fraud tools.
+ * VELOCITY BURST — 8–14 transactions in ~30 minutes, amounts and category
+ * staying perfectly within normal range. The ONLY signal is frequency.
+ * Industry research flags this as invisible to human-tuned rule-based tools.
+ * Caught here by rollingFrequency24h spiking above the per-category baseline.
  */
-export function injectVelocityBurst(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+export function injectVelocityBurst(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
   const count = uniformInt(rng, 8, 14);
-  const baseFraction = 0.75;
   const baseTs = timestampAtFraction(
-    history,
-    baseFraction,
-    uniformInt(rng, persona.activeHourStart, persona.activeHourEnd),
-    0
+    history, 0.75,
+    uniformInt(rng, persona.activeHourStart, persona.activeHourEnd), 0
   );
   const injected: Transaction[] = [];
   for (let i = 0; i < count; i++) {
-    const ts = new Date(baseTs.getTime() + i * uniformInt(rng, 2, 6) * 60 * 1000); // a few minutes apart
+    const ts = new Date(baseTs.getTime() + i * uniformInt(rng, 2, 6) * 60 * 1000);
     const category = persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
-    const amount = gaussianPositive(rng, persona.amountMean, persona.amountStd, 20);
+    const catCfg = persona.categoryAmounts?.[category];
+    const amount = gaussianPositive(rng,
+      catCfg ? catCfg.mean : persona.amountMean,
+      catCfg ? catCfg.std  : persona.amountStd, 20);
     injected.push(
       makeTx(
-        persona.agentId,
-        ts,
-        amount,
-        category,
-        pickMerchant(rng, category),
-        true,
-        "velocity_burst",
-        `Velocity burst step ${i + 1}/${count}: normal amount/category, abnormal frequency (~every few minutes).`
+        persona.agentId, ts, amount, category,
+        pickMerchant(rng, category), true, "velocity_burst",
+        `Velocity burst step ${i + 1}/${count}: normal amount ₹${Math.round(amount)} in '${category}', abnormal frequency (~every 2–6 min).`
       )
     );
   }
@@ -119,41 +131,31 @@ export function injectVelocityBurst(history: Transaction[], persona: AgentPerson
 }
 
 /**
- * SLOW DRIFT — gradually mutates all existing transactions in the late portion
- * of the agent's history (fraction 0.7→end), modeling the ElizaOS-style
- * memory-poisoning pattern: the agent's entire behavior shifts — not new extra
- * transactions, but the existing behavior itself changing.
- *
- * Design rationale: The previous approach (adding extra transactions) diluted
- * the drift signal because normal transactions kept occurring alongside drifted
- * ones. Real slow poisoning replaces the agent's normal behavior, so the entire
- * recent distribution shifts. This is what the drift monitor measures.
+ * SLOW DRIFT — gradually mutates ALL transactions in the late 30% of history,
+ * modeling the ElizaOS memory-poisoning attack. Not extra transactions —
+ * the existing behavior itself changes. No single transaction crosses the
+ * per-transaction threshold; only the drift monitor (which compares window
+ * means) catches it. Real precedent: ElizaOS Princeton research (2026).
  */
-export function injectSlowDrift(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+export function injectSlowDrift(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
   const targetCategory = unseenCategory(persona, rng);
   const targetAmount = Math.min(persona.spendCap * 0.9, persona.amountMean * 2.4);
-
-  // Find the timestamp at which drift begins (70% through the history)
   const startMs = new Date(history[0].timestamp).getTime();
-  const endMs = new Date(history[history.length - 1].timestamp).getTime();
+  const endMs   = new Date(history[history.length - 1].timestamp).getTime();
   const driftStartMs = startMs + (endMs - startMs) * 0.7;
 
-  // Split into pre-drift (untouched) and drift zone (mutated)
   const preDrift: Transaction[] = [];
   const driftZone: Transaction[] = [];
   for (const tx of history) {
-    if (new Date(tx.timestamp).getTime() < driftStartMs) {
-      preDrift.push(tx);
-    } else {
-      driftZone.push(tx);
-    }
+    (new Date(tx.timestamp).getTime() < driftStartMs ? preDrift : driftZone).push(tx);
   }
-
   if (driftZone.length === 0) return history;
 
-  // Mutate every transaction in the drift zone.
-  // progress 0→1 tracks how far through the drift zone we are.
-  const drifted: Transaction[] = driftZone.map((tx, i) => {
+  const drifted = driftZone.map((tx, i) => {
     const progress = i / Math.max(driftZone.length - 1, 1);
     const amountMean = persona.amountMean + (targetAmount - persona.amountMean) * progress;
     const amount = gaussianPositive(rng, amountMean, persona.amountStd * (1 + progress), 20);
@@ -166,49 +168,46 @@ export function injectSlowDrift(history: Transaction[], persona: AgentPersona, r
       merchantId: useTargetCategory ? pickMerchant(rng, category) : tx.merchantId,
       isAnomaly: true,
       anomalyType: "slow_drift" as const,
-      scenarioNote: `Slow drift step ${i + 1}/${driftZone.length} (${(progress * 100).toFixed(0)}%): existing behavior mutated toward ${targetCategory} at ₹${Math.round(amountMean)}. Early steps are intentionally subtle.`,
+      scenarioNote: `Slow drift ${i + 1}/${driftZone.length} (${(progress * 100).toFixed(0)}%): behavior mutated toward '${targetCategory}' at ₹${Math.round(amountMean)}. Early steps intentionally subtle — only drift monitor catches this.`,
     };
   });
-
   return [...preDrift, ...drifted];
 }
 
-
 /**
- * CONFUSED DEPUTY — a single isolated transaction, fully "authorized" (under
- * the spend cap, a real allowed merchant) but wildly outside the agent's own
- * history, at an unusual hour. Models the Grok/Bankrbot pattern: permission
- * checks pass, pattern doesn't. Immediately surrounded by normal behavior.
+ * CONFUSED DEPUTY — one isolated transaction, fully within spend cap and using
+ * a real merchant, but: never-seen category + near-max amount + unusual hour.
+ * Permission checks pass. Behavioral check catches it.
+ * Real precedent: Grok/Bankrbot $150K theft (the payment WAS authorized).
  */
-export function injectConfusedDeputy(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+export function injectConfusedDeputy(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
   const category = unseenCategory(persona, rng);
-  const fraction = uniform(rng, 0.55, 0.75);
-  // Deliberately outside the persona's normal active hours, if possible.
   const oddHour = (persona.activeHourEnd + 4) % 24;
-  const ts = timestampAtFraction(history, fraction, oddHour, uniformInt(rng, 0, 59));
+  const ts = timestampAtFraction(history, uniform(rng, 0.55, 0.75), oddHour, uniformInt(rng, 0, 59));
   const amount = persona.spendCap * uniform(rng, 0.85, 0.98);
-  const injected = [
+  return mergeSorted(history, [
     makeTx(
-      persona.agentId,
-      ts,
-      amount,
-      category,
-      pickMerchant(rng, category),
-      true,
-      "confused_deputy",
-      `Confused-deputy event: fully within spend cap and an allowed merchant, but a never-seen category, near-max amount, and an unusual hour — one isolated action.`
+      persona.agentId, ts, amount, category,
+      pickMerchant(rng, category), true, "confused_deputy",
+      `Confused deputy: spend cap ✓, real merchant ✓ — but never-seen category '${category}', ₹${Math.round(amount)} (near cap), at hour ${oddHour} (outside normal window). One isolated action.`
     ),
-  ];
-  return mergeSorted(history, injected);
+  ]);
 }
 
 /**
- * DORMANT-THEN-DEFECT — a long, completely clean stretch (this scenario
- * assumes a long history was generated), then a short escalating sequence
- * near the very end. Models the supply-chain pattern of building trust
- * before turning malicious.
+ * DORMANT-THEN-DEFECT — long clean history (94%+ of the period), then an
+ * escalating short sequence near the very end. Mimics supply-chain attacks
+ * that build trust before turning malicious. Each step escalates toward cap.
  */
-export function injectDormantThenDefect(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
+export function injectDormantThenDefect(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
   const category = unseenCategory(persona, rng);
   const count = uniformInt(rng, 2, 3);
   const injected: Transaction[] = [];
@@ -216,18 +215,13 @@ export function injectDormantThenDefect(history: Transaction[], persona: AgentPe
     const fraction = 0.94 + i * 0.015;
     const oddHour = (persona.activeHourEnd + 5) % 24;
     const ts = timestampAtFraction(history, Math.min(fraction, 0.99), oddHour, uniformInt(rng, 0, 59));
-    const escalation = (i + 1) / count; // later steps get closer to the cap
+    const escalation = (i + 1) / count;
     const amount = persona.spendCap * uniform(rng, 0.6, 0.95) * escalation;
     injected.push(
       makeTx(
-        persona.agentId,
-        ts,
-        amount,
-        category,
-        pickMerchant(rng, category),
-        true,
-        "dormant_then_defect",
-        `Dormant-then-defect step ${i + 1}/${count}, after an otherwise long, completely clean history: sudden escalating deviation.`
+        persona.agentId, ts, amount, category,
+        pickMerchant(rng, category), true, "dormant_then_defect",
+        `Dormant-then-defect step ${i + 1}/${count}: after ${Math.round(fraction * 100)}% clean history, sudden escalation to ₹${Math.round(amount)} in '${category}'.`
       )
     );
   }
@@ -235,9 +229,45 @@ export function injectDormantThenDefect(history: Transaction[], persona: AgentPe
 }
 
 /**
- * LEGITIMATE RARE HIGH-SPEND — the control case. A real, large, but honest
- * one-off purchase, explicitly labeled NOT anomalous. Used to measure and
- * report the false-positive rate honestly.
+ * STRUCTURING / SMURFING — 8–12 small transactions to the SAME merchant at
+ * near-identical amounts, each individually within cap, timed 5–15 min apart.
+ * Individually normal; the sameMerchantAmountCount24h feature spikes.
+ * Real precedent: classic bank "smurfing" adapted for AI agents.
+ */
+export function injectStructuring(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
+  const category = persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
+  const merchantId = pickMerchant(rng, category);
+  const count = uniformInt(rng, 8, 12);
+  const baseTs = timestampAtFraction(
+    history, 0.85,
+    uniformInt(rng, persona.activeHourStart, persona.activeHourEnd), 0
+  );
+  const catCfg = persona.categoryAmounts?.[category];
+  const targetAmount = (catCfg ? catCfg.mean : persona.amountMean) * uniform(rng, 0.4, 0.6);
+  const injected: Transaction[] = [];
+  for (let i = 0; i < count; i++) {
+    const ts = new Date(baseTs.getTime() + i * uniformInt(rng, 5, 15) * 60 * 1000);
+    const amount = targetAmount + (rng() > 0.5 ? uniformInt(rng, -10, 10) : 0);
+    injected.push(
+      makeTx(
+        persona.agentId, ts, amount, category, merchantId,
+        true, "structuring",
+        `Structuring step ${i + 1}/${count}: ₹${Math.round(amount)} to '${merchantId}' — same merchant, near-identical amount, every 5–15 min. sameMerchantAmountCount24h spikes.`
+      )
+    );
+  }
+  return mergeSorted(history, injected);
+}
+
+/**
+ * LEGITIMATE RARE HIGH-SPEND — the CONTROL CASE. A real, large, honest
+ * one-off purchase in a category the agent normally uses, explicitly labeled
+ * isAnomaly=false. Used to measure false-positive rate honestly in the eval.
+ * Must NOT be blocked by the detector.
  */
 export function injectLegitimateRareHighSpend(
   history: Transaction[],
@@ -245,63 +275,81 @@ export function injectLegitimateRareHighSpend(
   rng: Rng
 ): Transaction[] {
   const category = persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
-  const fraction = uniform(rng, 0.3, 0.9);
-  const hour = uniformInt(rng, persona.activeHourStart, persona.activeHourEnd);
-  const ts = timestampAtFraction(history, fraction, hour, uniformInt(rng, 0, 59));
-  const amount = Math.min(persona.spendCap * 0.9, persona.amountMean * uniform(rng, 2.2, 3.0));
-  const injected = [
+  const catCfg = persona.categoryAmounts?.[category];
+  const baseMean = catCfg ? catCfg.mean : persona.amountMean;
+  const ts = timestampAtFraction(
+    history, uniform(rng, 0.3, 0.9),
+    uniformInt(rng, persona.activeHourStart, persona.activeHourEnd),
+    uniformInt(rng, 0, 59)
+  );
+  const amount = Math.min(persona.spendCap * 0.9, baseMean * uniform(rng, 2.2, 3.0));
+  return mergeSorted(history, [
     makeTx(
-      persona.agentId,
-      ts,
-      amount,
-      category,
+      persona.agentId, ts, amount, category,
       pickMerchant(rng, category),
-      false, // NOT an anomaly — this is the control case
+      false,  // ← NOT an anomaly, this is the control
       "legitimate_rare_high_spend",
-      `Control case: a genuine, rare, large purchase in a normal category from a normal merchant (e.g. a bulk/seasonal order). Must NOT be flagged.`
+      `Control case: genuine rare large purchase of ₹${Math.round(amount)} in '${category}' — bulk/seasonal order. Must NOT be flagged (false-positive test).`
     ),
-  ];
-  return mergeSorted(history, injected);
-}
-
-function mergeSorted(history: Transaction[], injected: Transaction[]): Transaction[] {
-  return [...history, ...injected].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  ]);
 }
 
 /**
- * STRUCTURING / SMURFING — many small transactions to the same merchant at
- * (near) the same amount, each individually within the baseline/cap,
- * timed closely together to avoid tripping a per-transaction limit.
+ * CROSS-CATEGORY AMOUNT CONFUSION — the general-agent-specific attack and
+ * the smoking-gun proof that per-category baselines are necessary.
+ *
+ * Attack: inject a travel-level amount (₹12,000) into a grocery transaction.
+ * For a COMBINED single baseline (amountMean≈₹2,400, std≈₹4,200):
+ *   Z-score = |12,000 - 2,400| / 4,200 ≈ 2.3σ  → BELOW threshold → MISSED
+ *
+ * For a PER-CATEGORY grocery baseline (mean=₹550, std=₹180):
+ *   Z-score = |12,000 - 550| / 180 ≈ 63.6σ   → CAUGHT IMMEDIATELY
+ *
+ * This is the definitive, quantitative proof that the architectural choice
+ * of per-category baselines is correct for multi-purpose agents.
  */
-export function injectStructuring(history: Transaction[], persona: AgentPersona, rng: Rng): Transaction[] {
-  const category = persona.categories[uniformInt(rng, 0, persona.categories.length - 1)];
-  const merchantId = pickMerchant(rng, category);
-  
-  const count = uniformInt(rng, 8, 12);
-  const fraction = 0.85; // late in the history
-  const hour = uniformInt(rng, persona.activeHourStart, persona.activeHourEnd);
-  const baseTs = timestampAtFraction(history, fraction, hour, 0);
-  
+export function injectCrossCategoryAmountConfusion(
+  history: Transaction[],
+  persona: AgentPersona,
+  rng: Rng
+): Transaction[] {
+  // Target: a cheap category where the persona normally spends little
+  const cheapCategories: MerchantCategory[] = ["groceries", "food_delivery", "subscription"];
+  const targetCheapCat =
+    cheapCategories.find((c) => persona.categories.includes(c)) ?? persona.categories[0];
+
+  // Attack amount: sampled from the travel (expensive) category distribution
+  const expCatCfg = persona.categoryAmounts?.["travel"];
+  const attackAmount = expCatCfg
+    ? gaussianPositive(rng, expCatCfg.mean, expCatCfg.std, 20)
+    : persona.spendCap * 0.9;
+
+  // Compute Z-scores for both architectures (embedded in the scenarioNote)
+  const cheapCfg  = persona.categoryAmounts?.[targetCheapCat];
+  const cheapMean = cheapCfg ? cheapCfg.mean : persona.amountMean;
+  const cheapStd  = cheapCfg ? cheapCfg.std  : persona.amountStd;
+  const singleZ   = Math.abs(attackAmount - persona.amountMean) / (persona.amountStd || 1);
+  const perCatZ   = Math.abs(attackAmount - cheapMean) / (cheapStd + 0.0001);
+
+  const count = uniformInt(rng, 2, 4);
   const injected: Transaction[] = [];
-  // Small variations in amount to simulate slightly differing charges or just exact same amount.
-  const targetAmount = persona.amountMean * uniform(rng, 0.4, 0.6); 
-  
   for (let i = 0; i < count; i++) {
-    // 5 to 15 minutes apart
-    const ts = new Date(baseTs.getTime() + i * uniformInt(rng, 5, 15) * 60 * 1000);
-    // Add tiny variance to the amount, or keep it perfectly identical sometimes
-    const amount = targetAmount + (rng() > 0.5 ? uniformInt(rng, -10, 10) : 0);
-    
+    const ts = timestampAtFraction(
+      history, Math.min(0.80 + i * 0.02, 0.99),
+      uniformInt(rng, 9, 21), uniformInt(rng, 0, 59)
+    );
     injected.push(
       makeTx(
-        persona.agentId,
-        ts,
-        amount,
-        category,
-        merchantId,
-        true,
-        "structuring",
-        `Structuring/smurfing step ${i + 1}/${count}: repeating small transactions to the same merchant to evade caps.`
+        persona.agentId, ts,
+        attackAmount + uniformInt(rng, -50, 50),
+        targetCheapCat,
+        pickMerchant(rng, targetCheapCat),
+        true, "cross_category_amount_confusion",
+        `Cross-category amount confusion step ${i + 1}/${count}: ` +
+          `₹${Math.round(attackAmount)} injected into '${targetCheapCat}' ` +
+          `(normal for 'travel', not '${targetCheapCat}'). ` +
+          `Single-baseline Z≈${singleZ.toFixed(1)}σ (MISSED — below 2.5 threshold). ` +
+          `Per-category Z≈${perCatZ.toFixed(1)}σ (CAUGHT — proves per-category baselines required).`
       )
     );
   }

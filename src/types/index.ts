@@ -24,7 +24,15 @@ export type AnomalyType =
   | "confused_deputy"
   | "dormant_then_defect"
   | "structuring"
-  | "legitimate_rare_high_spend";
+  | "legitimate_rare_high_spend"
+  /**
+   * The general-agent-specific attack: an amount that is perfectly normal for
+   * one of the agent's categories (e.g. ₹12,000 travel) but injected into
+   * a different, cheaper category (e.g. groceries). A single-baseline detector
+   * would miss it (₹12k is within the combined std). A per-category baseline
+   * catches it immediately (₹12k is 64 sigma above grocery mean).
+   */
+  | "cross_category_amount_confusion";
 
 /**
  * A persona defines what "normal" looks like for one synthetic agent.
@@ -37,6 +45,13 @@ export interface AgentPersona {
   /** INR. Mean and std of a typical transaction amount for this agent. */
   amountMean: number;
   amountStd: number;
+  /**
+   * Optional per-category amount overrides. If a category is listed here, its
+   * mean/std are used for transaction generation instead of the global
+   * amountMean/amountStd. This is what makes a multi-purpose general agent
+   * realistic: groceries cluster at ₹550 while travel clusters at ₹12,000.
+   */
+  categoryAmounts?: Partial<Record<MerchantCategory, { mean: number; std: number }>>;
   /** Categories this agent normally uses, with matching probabilities (must sum to 1). */
   categories: MerchantCategory[];
   categoryWeights: number[];
