@@ -83,6 +83,8 @@ export interface FeatureVector {
 
 export interface AgentBaseline {
   agentId: string;
+  /** The merchant category this baseline covers. Each (agent, category) pair gets its own baseline. */
+  category: MerchantCategory;
   transactionCount: number;
   featureMeans: FeatureVector;
   featureStds: FeatureVector;
@@ -97,4 +99,6 @@ export interface DriftResult {
   maxDriftScore: number;
   /** Per-feature drift scores */
   featureDriftScores: Partial<Record<keyof FeatureVector, number>>;
+  /** Which merchant category triggered the drift flag (null if no drift detected) */
+  driftingCategory: MerchantCategory | null;
 }

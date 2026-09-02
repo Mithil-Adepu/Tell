@@ -54,12 +54,12 @@ function main() {
       } else if (!actualPositive && predictedPositive) {
         falsePositives++;
         falsePositiveDetails.push(
-          `  FP: agent=${agentId} type=${tx.anomalyType ?? "normal"} zScore=${result.zScoreMax.toFixed(1)} ifScore=${result.isolationForestScore.toFixed(2)} feature=${result.zScoreFeature}`
+          `  FP: agent=${agentId} category=${result.evaluatedCategory ?? "?"}  type=${tx.anomalyType ?? "normal"} zScore=${result.zScoreMax.toFixed(1)} ifScore=${result.isolationForestScore.toFixed(2)} feature=${result.zScoreFeature}`
         );
       } else if (actualPositive && !predictedPositive) {
         falseNegatives++;
         falseNegativeDetails.push(
-          `  FN: agent=${agentId} type=${tx.anomalyType} zScore=${result.zScoreMax.toFixed(1)} ifScore=${result.isolationForestScore.toFixed(2)}`
+          `  FN: agent=${agentId} category=${result.evaluatedCategory ?? "?"}  type=${tx.anomalyType} zScore=${result.zScoreMax.toFixed(1)} ifScore=${result.isolationForestScore.toFixed(2)}`
         );
       } else {
         trueNegatives++;

@@ -1,27 +1,45 @@
-import type { Transaction, AgentBaseline, FeatureVector } from "../types/index.js";
+import type { Transaction, AgentBaseline, FeatureVector, MerchantCategory } from "../types/index.js";
 import { extractFeatures } from "./extractor.js";
 
 /**
- * Builds a behavioral baseline from an agent's historical transactions.
- * If the agent has fewer than 5 transactions, returns null (Cold-Start Guard).
+ * Minimum number of transactions in a category before we trust a baseline.
+ * Below this, we have cold-start for that category.
  */
-export function buildBaseline(agentId: string, history: Transaction[]): AgentBaseline | null {
-  if (history.length < 5) {
-    return null;
-  }
+const MIN_CATEGORY_HISTORY = 5;
+
+/**
+ * Builds a behavioral baseline for one specific (agentId, category) pair.
+ *
+ * Key design change from the original single-agent baseline:
+ * `categoryHistory` must already be filtered to a single merchant category.
+ * Feature extraction also uses only same-category prior transactions as context,
+ * so `rollingFrequency24h` becomes category-specific velocity (not total agent
+ * activity). This means a multi-purpose agent buying groceries is compared
+ * only against its own grocery history — not polluted by electronics or travel
+ * purchases which would widen the distribution and blind the detector.
+ *
+ * Returns null if there are fewer than MIN_CATEGORY_HISTORY transactions in
+ * this category (Cold-Start Guard per category).
+ */
+export function buildCategoryBaseline(
+  agentId: string,
+  category: MerchantCategory,
+  categoryHistory: Transaction[]
+): AgentBaseline | null {
+  if (categoryHistory.length < MIN_CATEGORY_HISTORY) return null;
 
   const featuresList: FeatureVector[] = [];
 
-  // Extract features for every transaction in the history, 
-  // using all preceding transactions as context.
-  for (let i = 0; i < history.length; i++) {
-    const tx = history[i];
-    const historyUntilNow = history.slice(0, i);
-    const fv = extractFeatures(tx, historyUntilNow);
-    featuresList.push(fv);
+  // Extract features for every transaction, using only same-category prior
+  // transactions as context. This ensures the baseline reflects category-specific
+  // patterns, not the agent's full mixed-category activity.
+  for (let i = 0; i < categoryHistory.length; i++) {
+    const tx = categoryHistory[i];
+    const historyUntilNow = categoryHistory.slice(0, i);
+    featuresList.push(extractFeatures(tx, historyUntilNow));
   }
 
-  // Initialize accumulators
+  // ── Compute per-feature means ────────────────────────────────────────────
   const sum: Record<keyof FeatureVector, number> = {
     amount: 0,
     isNewCategory: 0,
@@ -42,6 +60,7 @@ export function buildBaseline(agentId: string, history: Transaction[]): AgentBas
     featureMeans[key] = sum[key] / featuresList.length;
   }
 
+  // ── Compute per-feature standard deviations ──────────────────────────────
   const varianceSum: Record<keyof FeatureVector, number> = {
     amount: 0,
     isNewCategory: 0,
@@ -59,15 +78,44 @@ export function buildBaseline(agentId: string, history: Transaction[]): AgentBas
 
   const featureStds: any = {};
   for (const key of Object.keys(varianceSum) as Array<keyof FeatureVector>) {
-    // Add a tiny epsilon (0.0001) to prevent a standard deviation of EXACTLY 0.
-    // e.g. for metered-billing-bot-1 which always has identical amount and frequency.
-    featureStds[key] = Math.sqrt(varianceSum[key] / history.length) + 0.0001;
+    // Add epsilon (0.0001) to prevent std = 0 (e.g. if every transaction in
+    // this category has the exact same amount — common for subscriptions).
+    featureStds[key] = Math.sqrt(varianceSum[key] / categoryHistory.length) + 0.0001;
   }
 
   return {
     agentId,
-    transactionCount: history.length,
+    category,
+    transactionCount: categoryHistory.length,
     featureMeans: featureMeans as FeatureVector,
     featureStds: featureStds as FeatureVector,
   };
+}
+
+/**
+ * Groups an agent's full history by merchant category and builds one baseline
+ * per category. Only categories with >= MIN_CATEGORY_HISTORY transactions get a
+ * baseline — categories with too few transactions are treated as cold-start for
+ * that specific category.
+ *
+ * This is the top-level entry point used by AgentDetector.
+ */
+export function buildAllCategoryBaselines(
+  agentId: string,
+  history: Transaction[]
+): Map<MerchantCategory, AgentBaseline> {
+  // Group by category, preserving chronological order within each group
+  const byCategory = new Map<MerchantCategory, Transaction[]>();
+  for (const tx of history) {
+    const list = byCategory.get(tx.merchantCategory) ?? [];
+    list.push(tx);
+    byCategory.set(tx.merchantCategory, list);
+  }
+
+  const result = new Map<MerchantCategory, AgentBaseline>();
+  for (const [category, catHistory] of byCategory) {
+    const baseline = buildCategoryBaseline(agentId, category, catHistory);
+    if (baseline) result.set(category, baseline);
+  }
+  return result;
 }

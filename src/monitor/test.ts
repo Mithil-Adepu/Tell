@@ -23,8 +23,9 @@ function main() {
 
     const driftStr = result.isDrifting ? "⚠  DRIFTING" : "✅ Clean";
     const featStr = result.maxDriftFeature ?? "n/a";
+    const catStr = result.driftingCategory ? ` [category: ${result.driftingCategory}]` : "";
     console.log(
-      `${driftStr}  ${agentId.padEnd(28)} maxDrift=${result.maxDriftScore.toFixed(2)} feature=${featStr}`
+      `${driftStr}  ${agentId.padEnd(28)} maxDrift=${result.maxDriftScore.toFixed(2)} feature=${featStr}${catStr}`
     );
 
     if (result.isDrifting) {

@@ -54,6 +54,7 @@ export interface AuditEvidence {
   spendCap?: { limit: number };
   behavioral?: {
     isAnomalous: boolean;
+    evaluatedCategory: string | null;
     zScoreMax: number;
     zScoreFeature: string | null;
     isolationForestScore: number;
@@ -61,6 +62,7 @@ export interface AuditEvidence {
   };
   drift?: {
     isDrifting: boolean;
+    driftingCategory: string | null;
     maxDriftFeature: string | null;
     maxDriftScore: number;
     featureDriftScores: Record<string, number>;

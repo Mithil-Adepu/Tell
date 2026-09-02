@@ -686,3 +686,144 @@ A new exported function that queries the SQLite database for a specific agent. I
 
 **`merchant_bigbasket` & `merchant_zepto_grocery`** (in `demo/hijack.ts`):
 Replaced placeholder strings like `"merchant_g_1"` with real IDs from the training set. Now, when the demo executes the structuring attack with `merchant_bigbasket`, the `extractor.ts` correctly sees that this merchant was used recently, causing the `sameMerchantAmountCount24h` feature to spike as intended.
+
+---
+
+## Explanation: `src/utils/random.ts`
+
+### LEVEL 1 — BIG PICTURE
+**What are we building?**
+A custom, deterministic random number generation (RNG) utility suite. It includes a core seeded generator (`makeRng`) and helper functions to produce various random distributions (uniform, gaussian, weighted choice).
+
+**Where does this component fit?**
+It's a foundational utility used primarily by the Synthetic Data Generator (`src/generator/index.ts`) to create the transaction history, and by the Anomaly Detector (`src/detector/isolationForest.ts`) to build the decision trees.
+
+**Why does this component exist?**
+JavaScript's built-in `Math.random()` cannot be seeded. This means every time you run a script, it generates different numbers. In machine learning and testing, we need *reproducibility*. If we want to debug why a specific agent behaved a certain way, or ensure our evaluation metrics are stable, we must be able to generate the exact same dataset and the exact same Isolation Forest every single time we run the code.
+
+**What problem does it solve?**
+- Provides a seeded alternative to `Math.random()`.
+- Provides a way to generate realistically distributed values (like transaction amounts that cluster around a mean) instead of flat, uniform random noise.
+
+**What happens before and after it?**
+Before: A numerical seed (like a hash of an agent ID) is provided.
+After: The generator and detector use this RNG to make probabilistic but fully deterministic choices.
+
+---
+
+### LEVEL 2 — ENGINEERING
+
+**Why the "Mulberry32" algorithm?**
+`makeRng` uses the Mulberry32 algorithm. It's extremely fast, has good statistical randomness properties for its size, and operates entirely on 32-bit integers, making it perfect for a lightweight JavaScript implementation without needing external dependencies.
+
+**Why Gaussian (Normal) distributions?**
+Real-world human (and agent) spending isn't uniformly random. A user doesn't pick an amount between ₹1 and ₹1000 with equal probability. They typically spend around a specific average (the mean), with most transactions falling close to that average, and fewer transactions falling further away (the standard deviation). The `gaussian` function simulates this realistic bell-curve behavior.
+
+**Why the Box-Muller transform?**
+Computers can naturally generate uniform random numbers (flat distribution), but generating Gaussian numbers is mathematically tricky. The Box-Muller transform is a classic, elegant algorithm that takes two uniform random numbers and mathematically transforms them into a normally distributed random number.
+
+**How does data flow through the system?**
+A caller creates an RNG instance by calling `const rng = makeRng(12345)`. They then pass this `rng` function into the helpers like `uniform(rng, 10, 20)` or `gaussian(rng, 500, 50)`. The `rng` function maintains its own internal state (the `a` variable), advancing it every time it's called.
+
+**What would production systems do differently?**
+- In a production environment dealing with real money or cryptography, you would NEVER use Mulberry32 for security purposes (it's not cryptographically secure). You'd use `crypto.getRandomValues()`. However, for *simulating data* or *randomized ML trees*, Mulberry32 is the correct choice because speed and determinism are required, not cryptographic secrecy.
+- A production ML library (like Python's `numpy` or `scikit-learn`) has highly optimized, C-backed RNG suites built-in.
+
+---
+
+### LEVEL 3 — CODE
+
+**`export function makeRng(seed: number)`**:
+A closure that takes a `seed` and returns a function.
+- `let a = seed >>> 0;`: Initializes the state `a`. The `>>> 0` forces the seed to be treated as an unsigned 32-bit integer.
+- `return function rng(): number`: Returns the actual generator function. Every time you call `rng()`, it mutates `a` using bitwise operations (`^`, `>>>`, `imul`) to scramble the bits, producing a new pseudo-random float between 0 and 1. The bitwise math is the core of the Mulberry32 algorithm.
+
+**`export type Rng = ReturnType<typeof makeRng>;`**:
+A TypeScript type alias. It simply says "The type `Rng` is whatever function `makeRng` returns" (which is `() => number`). This makes the type signatures of the helper functions cleaner.
+
+**`export function uniform(rng: Rng, min: number, max: number): number`**:
+Takes a random number between 0 and 1 from our `rng`, and scales it to fit within the `[min, max)` range.
+- `rng() * (max - min)` scales the 0-1 float to the size of the range.
+- `min + ...` shifts it to start at `min`.
+
+**`export function uniformInt(rng: Rng, min: number, max: number): number`**:
+Similar to `uniform`, but for integers.
+- `max + 1` is used because `Math.floor` will round down, so to include `max` as a possible outcome, the upper bound needs to be slightly higher.
+
+**`export function gaussian(rng: Rng, mean: number, std: number): number`**:
+Implements the Box-Muller transform.
+- `while (u === 0)`: Avoids `u` being exactly 0, because `Math.log(0)` is `-Infinity`, which breaks the math.
+- `const z = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);`: The Box-Muller formula. It converts the two uniform variables `u` and `v` into a standard normal variable `z` (mean 0, std 1).
+- `return mean + z * std;`: Scales `z` by our desired standard deviation and shifts it to our desired mean.
+
+**`export function gaussianPositive(rng: Rng, mean: number, std: number, floor = 1): number`**:
+A wrapper around `gaussian`. If the generated number is negative (which can happen in a normal distribution, even if rare), it uses `Math.max` to clamp it to a minimum `floor` value (default 1). This is crucial because a transaction amount cannot be negative or zero.
+
+**`export function weightedChoice<T>(rng: Rng, items: T[], weights: number[]): T`**:
+Picks an item from an array based on its relative weight (probability).
+- `const total = ...`: Sums up all the weights. They don't need to add up to 100 or 1.
+- `let r = rng() * total;`: Picks a random point along the total weight line.
+- The `for` loop subtracts weights from `r` one by one. The moment `r` drops below or equal to 0, it means we've "landed" in the slice of the pie belonging to that item, so it returns `items[i]`.
+
+---
+
+## Explanation: `src/generator/index.ts` (lines 15-52)
+
+### LEVEL 1 — BIG PICTURE
+**What are we building?**
+This specific section of the code is the orchestrator for the synthetic data generator. It acts as the "director" of our simulated world, deciding which agent gets which attack scenario injected into their timeline.
+
+**Where does this component fit?**
+It is the main entry point for the dataset generation process. It sits at the top level, tying together the personas (`grocery-bot-1`, etc.), the normal transaction generator, and the anomaly injectors.
+
+**Why does this component exist?**
+To build a comprehensive dataset, we need more than just one type of agent and one type of attack. We need a mix. This orchestrator ensures that every persona gets a normal history, and then specifically injects one unique attack scenario per agent, creating a diverse dataset to train and test our detector against.
+
+**What problem does it solve?**
+It automates the creation of a chronological, multi-agent transaction history containing both normal behavior and precisely labeled anomalies, formatted perfectly for our evaluation harness.
+
+**What happens before and after it?**
+Before: The script is started via `npm run generate`.
+After: The fully generated, sorted, and anomaly-injected list of transactions is written to `data/dataset.json` and `data/dataset.csv`.
+
+---
+
+### LEVEL 2 — ENGINEERING
+
+**Why map one unique attack scenario to each agent (`SCENARIO_BY_AGENT`)?**
+We deliberately assign exactly one type of attack to each specific persona. For example, `grocery-bot-1` always experiences the `sudden_takeover`. This is for clarity during demonstrations and debugging. If we randomized the attacks, the live demo would be unpredictable, and debugging a failing test would be harder because the "story" would change every time. This creates clean, predictable narratives.
+
+**Why the "rare high-spend control case"?**
+Anomaly detection systems are notorious for false positives—flagging anything large as an attack. We intentionally inject a `legitimateRareHighSpend` into almost every agent's history (except `metered-billing-bot-1`). This acts as a control case to prove that our system can distinguish between a malicious attack and a perfectly legitimate, but unusually large, purchase.
+
+**Why sort all transactions at the end?**
+The loops generate history agent-by-agent (all of agent A's history, then all of agent B's history). In the real world, transactions from different agents are interleaved chronologically. The `sort` at the end (`allTransactions.sort(...)`) simulates this real-world chronological stream. This is critical because our drift monitor and rolling frequency calculations rely on time-series accuracy.
+
+**What would production systems do differently?**
+A production system wouldn't use this script at all. Instead of generating fake data, it would connect to a real data warehouse (like BigQuery or Snowflake) or listen to a live Kafka stream of real payment events, format them, and feed them into the model pipeline.
+
+---
+
+### LEVEL 3 — CODE
+
+**`const SEED = 42;`**:
+The master seed for the random number generator. Using a constant ensures that running `npm run generate` always produces the exact same dataset, which is vital for reproducible ML metrics.
+
+**`const SCENARIO_BY_AGENT: Record<string, Function>`**:
+A lookup table (dictionary). The keys are the `agentId` strings, and the values are the specific anomaly injection functions imported from `anomalies.ts`. This makes it easy to assign and swap scenarios.
+
+**`const rng = makeRng(SEED);`**:
+Initializes our deterministic random number generator using the master seed.
+
+**`for (const persona of PERSONAS) { ... }`**:
+Iterates over every agent personality defined in `personas.ts`. For each one:
+1. **`generateNormalHistory`**: Creates a baseline of normal, legitimate transactions spanning `HISTORY_DAYS` (120 days).
+2. **`const scenarioInjector = SCENARIO_BY_AGENT[persona.agentId]`**: Looks up if this agent is scheduled for an attack.
+3. **`scenarioInjector(history, persona, rng)`**: If an attack is scheduled, it passes the normal history into the injector, which modifies the array to include the malicious transactions.
+4. **`injectLegitimateRareHighSpend`**: Adds the high-spend control case (unless it's the strict metered billing bot, which never varies its spend).
+
+**`allTransactions = allTransactions.concat(history);`**:
+Merges the newly generated agent's history into the master list of all transactions.
+
+**`allTransactions.sort((a, b) => a.agentId.localeCompare(b.agentId) || a.timestamp.localeCompare(b.timestamp));`**:
+Sorts the entire combined dataset. It first sorts by `agentId`, and then chronologically by `timestamp` within each agent. *Note: this specific sort groups transactions by agent first, then by time. If we wanted a pure chronological stream across all agents, we would sort only by `a.timestamp.localeCompare(b.timestamp)`.*

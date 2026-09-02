@@ -4,7 +4,8 @@ import { PERSONAS } from "../generator/personas.js";
 import { AgentDetector } from "../detector/index.js";
 import { checkDrift } from "../monitor/driftMonitor.js";
 import { logDecision, getRecentAuditLog, getAuditLogByAgent } from "../audit/auditLog.js";
-import type { GeneratedDataset, Transaction } from "../types/index.js";
+import type { AuditEvidence } from "../audit/auditLog.js";
+import type { GeneratedDataset, Transaction, MerchantCategory } from "../types/index.js";
 
 const app = express();
 app.use(express.json());
@@ -78,7 +79,7 @@ app.post("/tool_call", (req, res) => {
     agentId,
     timestamp: new Date().toISOString(),
     amount,
-    merchantCategory,
+    merchantCategory: merchantCategory as MerchantCategory,
     merchantId,
     isAnomaly: false,
     anomalyType: null,       // BUG-01 fix: "normal" is not a valid AnomalyType
@@ -95,6 +96,7 @@ app.post("/tool_call", (req, res) => {
     const evidence: AuditEvidence = {
       behavioral: {
         isAnomalous: true,
+        evaluatedCategory: evaluation.evaluatedCategory,
         zScoreMax: evaluation.zScoreMax,
         zScoreFeature: evaluation.zScoreFeature,
         isolationForestScore: evaluation.isolationForestScore,
@@ -116,12 +118,13 @@ app.post("/tool_call", (req, res) => {
     const evidence: AuditEvidence = {
       drift: {
         isDrifting: true,
+        driftingCategory: driftResult.driftingCategory,
         maxDriftFeature: driftResult.maxDriftFeature,
         maxDriftScore: driftResult.maxDriftScore,
         featureDriftScores: driftResult.featureDriftScores as Record<string, number>,
       },
     };
-    const reason = `Baseline drift on '${driftResult.maxDriftFeature}' (${driftResult.maxDriftScore.toFixed(2)}σ). Agent may be compromised.`;
+    const reason = `Baseline drift in category '${driftResult.driftingCategory}' on feature '${driftResult.maxDriftFeature}' (${driftResult.maxDriftScore.toFixed(2)}σ). Agent may be compromised.`;
     logDecision({ agentId, tool, amount, decision: "blocked", blockReason: "drift", reason, evidence });
     return res.json({ allowed: false, reason, evidence });
   }
@@ -130,6 +133,7 @@ app.post("/tool_call", (req, res) => {
   const evidence: AuditEvidence = {
     behavioral: {
       isAnomalous: false,
+      evaluatedCategory: evaluation.evaluatedCategory,
       zScoreMax: evaluation.zScoreMax,
       zScoreFeature: evaluation.zScoreFeature,
       isolationForestScore: evaluation.isolationForestScore,
@@ -137,6 +141,7 @@ app.post("/tool_call", (req, res) => {
     },
     drift: {
       isDrifting: false,
+      driftingCategory: null,
       maxDriftFeature: driftResult.maxDriftFeature,
       maxDriftScore: driftResult.maxDriftScore,
       featureDriftScores: driftResult.featureDriftScores as Record<string, number>,
